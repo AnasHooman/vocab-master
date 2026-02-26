@@ -27,3 +27,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# System and temporary files
+.claude/
+cookies.txt
+projects*.txt
