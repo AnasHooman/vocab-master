@@ -1,0 +1,98 @@
+rules_version = '2';
+// ─────────────────────────────────────────────────────────────────────────────
+// VocabMaster - Firestore 보안 규칙
+//
+// 배포 방법 (둘 중 하나 선택):
+//   A) Firebase Console → Firestore → Rules 탭에 아래 내용 붙여넣기 → 게시
+//   B) Firebase CLI: firebase deploy --only firestore:rules
+//
+// 역할: admin / teacher / student (users/{uid}.role 필드 기준)
+// ─────────────────────────────────────────────────────────────────────────────
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── 헬퍼 함수 ──────────────────────────────────────────────────────────────
+
+    // 로그인 여부
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    // 본인 문서 여부
+    function isOwner(uid) {
+      return isAuth() && request.auth.uid == uid;
+    }
+
+    // users 컬렉션에서 요청자의 role 읽기
+    // (문서가 없으면 get()이 null을 반환하므로 isAdmin/isTeacher는 false)
+    function getMyRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isAuth() && getMyRole() == 'admin';
+    }
+
+    function isTeacher() {
+      return isAuth() && getMyRole() == 'teacher';
+    }
+
+    // ── users 컬렉션 ────────────────────────────────────────────────────────────
+    match /users/{uid} {
+
+      // 인증된 모든 유저 읽기 허용 (리더보드 쿼리: users orderBy stats.score limit 10)
+      allow read: if isAuth();
+
+      // 회원가입 시 본인 문서 생성 (이메일/Google 가입 모두 해당)
+      allow create: if isOwner(uid);
+
+      // 업데이트 권한:
+      //   - 본인: role·status 필드 변경 불가 (자가 권한 상승 방지)
+      //   - 교사: stats 필드만 변경 가능 (보너스 포인트 지급)
+      //   - 관리자: 모든 필드 변경 가능 (역할 변경, 계정 정지 등)
+      allow update: if (isOwner(uid)
+                        && !request.resource.data.diff(resource.data)
+                            .affectedKeys().hasAny(['role', 'status']))
+                   || (isTeacher()
+                        && request.resource.data.diff(resource.data)
+                            .affectedKeys().hasOnly(['stats']))
+                   || isAdmin();
+
+      // 삭제 불가 (계정 비활성화는 status 필드로 처리)
+      allow delete: if false;
+
+      // ── words 서브컬렉션 ──────────────────────────────────────────────────────
+      match /words/{wordId} {
+        // 본인, 교사(학습 모니터링), 관리자 읽기 허용
+        allow read: if isOwner(uid) || isTeacher() || isAdmin();
+
+        // 단어 추가·수정·삭제는 본인만 가능
+        allow write: if isOwner(uid);
+      }
+    }
+
+    // ── system_logs 컬렉션 ─────────────────────────────────────────────────────
+    match /system_logs/{logId} {
+      // 관리자만 감사 로그 조회 가능
+      allow read: if isAdmin();
+
+      // 관리자 작업 시에만 로그 생성 (클라이언트 addSystemLog 호출)
+      allow create: if isAdmin();
+
+      // 감사 로그는 수정·삭제 금지 (무결성 보존)
+      allow update, delete: if false;
+    }
+
+    // ── error_analysis 컬렉션 ──────────────────────────────────────────────────
+    match /error_analysis/{errorId} {
+      // 교사·관리자가 오답 패턴 분석용으로 조회
+      allow read: if isTeacher() || isAdmin();
+
+      // 학생이 퀴즈 오답 시 자동 기록
+      allow create: if isAuth();
+
+      // 오답 기록은 수정·삭제 금지
+      allow update, delete: if false;
+    }
+  }
+}
